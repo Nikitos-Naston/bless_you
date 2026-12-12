@@ -45,41 +45,180 @@ function seed(){
  marks[markKey('vit','d3',t)]=true;
  return {name:'Екатерина',courses,marks,goals:[{id:'lab',name:'Ферритин и ОАК',date:shift(t,5),course:'vit',kind:'lab',done:false}],reminders:false};
 }
-function load(){try{return JSON.parse(localStorage.getItem(storeKey))||seed()}catch{return seed()}}
+function load() {
+  const saved=localStorage.getItem(storeKey);
+  return saved?JSON.parse(saved):{name:'Гость',courses:[],marks:{},goals:[],reminders:false};
+}
 let selectedMetric='';
 let db=load(),selected=now(),courseTab='overview',filter='active',toastTimer,formBusy=false;
-function save(){try{localStorage.setItem(storeKey,JSON.stringify(db));return true}catch{say('Не удалось сохранить данные в браузере');return false}}
-db.results??=[];
-db.intakeDetails??={};
-upgradeDemo(db.courses);
-save();
-const until=c=>shift(c.start,c.length-1),active=(c,d)=>c.start<=d&&d<=until(c);
 const course=id=>db.courses.find(c=>c.id===id);
-const plan=(d,cid)=>db.courses.filter(c=>active(c,d)&&(!cid||c.id===cid)).flatMap(c=>c.meds.map(m=>({c,m,done:!!db.marks[markKey(c.id,m.id,d)]}))).sort((a,b)=>a.m.time.localeCompare(b.m.time));
+function commitData(data) {
+  try {
+    localStorage.setItem(storeKey,JSON.stringify(data));
+    db=data;
+    return true;
+  } catch {
+    say('Не удалось сохранить данные в браузере');
+    return false;
+  }
+}
+function save() {
+  if (commitData(db)) return true;
+  db=load();
+  prepareDiary();
+  return false;
+}
+function addSnapshots(data) {
+  for (const k of Object.keys(data.marks)) {
+    if (!data.marks[k] || data.intakeDetails[k]) continue;
+    const [cid,mid]=k.split('|');
+    const m=data.courses.find(c=>c.id===cid)?.meds.find(m=>m.id===mid);
+    if (m) data.intakeDetails[k]={...m};
+  }
+}
+function prepareDiary() {
+  db.results??=[];
+  db.intakeDetails??={};
+  upgradeDemo(db.courses);
+  db.courses.forEach(migrateCourse);
+  addSnapshots(db);
+  if (db.courses.length && !db.offerSeen && !db.plus) db.offerPending=true;
+}
+prepareDiary();
+
 function streak(){const logged=new Set(Object.keys(db.marks).filter(k=>db.marks[k]).map(k=>k.split('|')[2]));let n=0,d=now();if(!logged.has(d))d=shift(d,-1);while(logged.has(d)){n++;d=shift(d,-1)}return n}
-const currentDay=c=>Math.max(0,Math.min(c.length,days(c.start,now())+1));
+
 const getRoute=()=>location.hash.slice(1).split('/');
-const nav=[['day','Мой день'],['courses','Мои курсы'],['progress','Прогресс'],['lab','Контрольные точки'],['book','Полезное']];
+const nav=[['day','Мой день'],['courses','Мои курсы'],['progress','Прогресс'],['book','Полезное']];
 const brand='<div class="brand"><img src="assets/brand.svg" alt=""><span>Bless you</span></div>';
 const el=s=>document.querySelector(s);
 function navButton(k,label,active){return '<button class="navitem '+(active===k?'active':'')+'" data-route="'+k+'">'+I(k)+esc(label)+'</button>'}
 function layout(){
- let [view,cid]=getRoute();view=view||'day';const selectedNav=view==='course'?'courses':view;
+ let [view,cid]=getRoute();view=view||'day';const selectedNav=({course:'courses',article:'book',lab:'progress'})[view]||view;
+ const article=view==='article'?articles[Number(cid)]:null;
  el('#sidebar').innerHTML=brand+'<nav class="navgroup" aria-label="Основная навигация">'+nav.slice(0,3).map(([k,l])=>navButton(k,l,selectedNav)).join('')+'</nav><div class="divider"></div><nav class="navgroup" aria-label="Дополнительно">'+nav.slice(3).map(([k,l])=>navButton(k,l,selectedNav)).join('')+'</nav><button class="profile-mini" data-route="profile"><span class="avatar">'+esc(db.name.slice(0,1))+'</span><span><strong>'+esc(db.name)+'</strong><small>Мой профиль</small></span>'+I('right')+'</button>';
- const bottomItems=[['courses','Курсы','courses'],['lab','Вехи','lab'],['day','Мой день','day'],['progress','Прогресс','progress'],['profile','Профиль','user']];
+ const bottomItems=[['day','Мой день','day'],['courses','Курсы','pill'],['progress','Прогресс','progress'],['book','Полезное','book'],['profile','Профиль','user']];
  el('#bottom').innerHTML=bottomItems.map(([route,label,icon])=>`<button data-route="${route}" ${selectedNav===route?'aria-current="page"':''}><span>${I(icon)}</span>${label}</button>`).join('');
  const notices=db.goals.some(g=>!g.done),bell='<button class="plain '+(notices?'notice':'')+'" data-action="notices" aria-label="Уведомления">'+I('bell')+'</button>';
- const c=course(cid);let title={day:'Мой день',courses:'Мои курсы',course:c?.name||'Курс',progress:'Мой прогресс',lab:'Контрольные точки',book:'Полезное',profile:'Мой профиль'}[view]||'Мой день';
- let desc={day:upper(fmt(now(),{weekday:'long',day:'numeric',month:'long'})),courses:'Схемы приёма и сроки',course:c?fmt(c.start)+' — '+fmt(until(c)):'',progress:'Отметки и регулярность приёма',lab:'Анализы, докупки и задачи по курсам',book:'Материалы для ведения курса',profile:'Настройки личного дневника'}[view]||'';
- const header='<div class="mobile-brand">'+brand+bell+'</div>'+(view==='course'?'<button class="back" data-route="courses">'+I('left')+'Мои курсы</button>':'')+'<header class="page-head"><div><h1>'+esc(title)+'</h1><p class="date-caption">'+(view==='day'?I('calendar'):'')+esc(desc)+'</p></div><div class="actions">'+bell+'</div></header>';
- const content=view==='courses'?coursesPage():view==='course'&&c?coursePage(c):view==='progress'?progressPage():view==='lab'?goalsPage():view==='profile'?profilePage():view==='book'?bookPage():home();
+ const c=course(cid);let title={article:article?.title,day:'Мой день',courses:'Мои курсы',course:c?.name||'Курс',progress:'Мой прогресс',lab:'Контрольные точки',book:'Полезное',profile:'Мой профиль'}[view]||'Мой день';
+ let desc={article:article?.category,day:upper(fmt(now(),{weekday:'long',day:'numeric',month:'long'})),courses:'Схемы приёма и сроки',course:c?(c.finished?'Завершён · '+fmt(c.finished):(c.paused?'На паузе · ':'')+rangeText(c.start,until(c))):'',progress:'Отметки и регулярность приёма',lab:'Анализы, докупки и задачи по курсам',book:'О витаминах и лабораторных исследованиях',profile:'Настройки личного дневника'}[view]||'';
+ const header='<div class="mobile-brand">'+brand+bell+'</div>'+(article?'<button class="back" data-route="book">'+I('left')+'Полезное</button>':view==='course'?'<button class="back"  data-route="courses">'+I('left')+'Мои курсы</button>':'')+'<header class="page-head"><div><h1>'+esc(title)+'</h1><p class="date-caption">'+(view==='day'?I('calendar'):'')+esc(desc)+'</p></div>'+(view==='course'&&c?'<button class="plain more" data-action="menu" aria-label="Управление курсом">⋯</button>':'')+'<div class="actions">'+bell+'</div></header>';
+ const content=article?articlePage(article):view==='courses'?coursesPage():view==='course'&&c?coursePage(c):view==='progress'?progressPage():view==='lab'&&db.courses.length?goalsPage():view==='profile'?profilePage():view==='book'?bookPage():home();
  el('#main').innerHTML='<div class="wrap">'+header+content+'</div>';document.title=title+' · Bless you';
 }
 function hero(){let n=streak();return '<section class="hero"><div class="hero-copy"><span class="tag">'+I('fire')+'Серия приёмов</span><h2>'+(n?n+' '+dec(n,'день','дня','дней')+' подряд!':'Начните свою серию')+'</h2><p>'+(n?'Вы отмечаете приёмы каждый день. Так держать!':'Отметьте первый приём в расписании.')+'</p><button class="btn" data-route="progress">'+I('progress')+'Мой прогресс</button></div><div class="hero-art" aria-hidden="true"><i class="orbit"></i><i class="orbit o2"></i><img src="assets/mascot.webp" alt=""><b class="spark s1">✦</b><b class="spark s2">✦</b><b class="spark s3">✧</b></div></section>'}
 const pill=t=>'<span class="iconbox '+t+'"><i class="capsule"></i></span>';
 const box=(tone,icon)=>'<span class="iconbox '+tone+'">'+I(icon)+'</span>';
-function courseRow(c){const n=currentDay(c),pct=Math.round(n*100/c.length);return '<button class="course-row" data-course="'+c.id+'"><span class="course-top">'+box(c.tone==='mint'?'mint':'butter',c.tone==='mint'?'shield':'pill')+'<span><strong>'+esc(c.name)+'</strong><small>'+(n?'День '+n+' из '+c.length:'С '+fmt(c.start))+'</small></span>'+I('right','chev')+'</span><span class="barline '+(c.tone==='mint'?'lavbar':'')+'"><span class="bar"><i style="width:'+pct+'%"></i></span><small>'+pct+'%</small></span></button>'}
-function home(){const activeCourses=db.courses.filter(c=>active(c,now()));return '<div class="day-home">'+hero()+'<div class="grid day-grid">'+schedule()+'<aside class="stack side"><section class="card"><div class="cardtitle"><h2>Мои курсы</h2><button class="link" data-route="courses">Все курсы</button></div>'+(activeCourses.slice(0,2).map(courseRow).join('')||'<p class="empty">Активных курсов пока нет</p>')+'</section>'+nextGoal()+'</aside></div></div>'}
+function emptyCourses() {
+  return `<section class="card welcome">
+    <img src="assets/mascot.webp" alt="">
+    <h2>Начнём первый курс?</h2>
+    <p>Добавьте назначение врача, и мы поможем составить расписание приёма.</p>
+    <button class="btn" data-action="new">${I('plus')}Добавить курс</button>
+    <button class="link" data-action="demo">Посмотреть демонстрационный пример</button>
+  </section>`;
+}
+function courseRow(c) {
+  const phase=courseState(c);
+  const title=phase==='done'?'Завершён':c.paused?'На паузе':phase==='upcoming'?'С '+fmt(c.start):
+    'День '+currentDay(c)+(c.length?' из '+c.length:' · с повтором');
+  const pct=c.length?Math.min(100,Math.round(currentDay(c)*100/c.length)):0;
+  return `<button class="course-row" data-course="${c.id}"><span class="course-top">
+    ${box(c.tone==='mint'?'mint':'butter','pill')}<span><strong>${esc(c.name)}</strong>
+    <small>${title}</small></span>${I('right','chev')}</span>
+    ${c.length && !c.finished?'<span class="barline"><span class="bar"><i style="width:'+pct+'%"></i></span><small>'+pct+'%</small></span>':''}</button>`;
+}
+function home() {
+  if (!db.courses.length) return emptyCourses();
+  const current=db.courses.filter(c=>active(c,now()));
+  return `<div class="day-home">${hero()}<div class="grid day-grid">${schedule()}
+    <aside class="stack side">${offerCard()}${nextGoal()}
+    <section class="card"><div class="cardtitle"><h2>Мои курсы</h2><button class="link" data-route="courses">Все курсы</button></div>
+    ${current.slice(0,2).map(courseRow).join('')||'<button class="minor" data-action="new">Добавить курс</button>'}</section></aside>
+    </div></div>`;
+}
+function courseSchedule(c) {
+  const monday=shift(selected,-((date(selected).getDay()+6)%7));
+  const rows=Array.from({length:7},(_,i)=>{
+    const d=shift(monday,i),items=plan(d,c.id);
+    return `<div class="agenda-row ${d===now()?'today':''}"><strong>${weekdays[i]}<small>${fmt(d,{day:'numeric',month:'short'})}</small></strong>
+      <div>${items.map(({m,done})=>{
+        const missed=!done && d<now();
+        return `<button data-med="${c.id}|${m.id}|${d}"><b>${m.time} · ${esc(m.name)}</b>
+          <small class="${done?'taken':missed?'missed':''}">${done?'Принято':missed?'Пропущено':'По плану'} · ${esc(doseText(m))}</small></button>`;
+      }).join('')||'<small>Нет приёмов</small>'}</div></div>`;
+  }).join('');
+  return `<section class="card"><div class="cardtitle"><h2>График курса</h2>
+    <div class="stepper"><button data-step="-7" aria-label="Предыдущая неделя">${I('left')}</button>
+      <button data-step="7" aria-label="Следующая неделя">${I('right')}</button></div></div>
+    <p class="muted">${fmt(monday)} — ${fmt(shift(monday,6),{day:'numeric',month:'long',year:'numeric'})}</p>
+    <div class="agenda">${rows}</div>
+    <button class="minor timeline-actions" data-route="day">${I('day')}Отметить в «Мой день»</button></section>`;
+}
+function medButton(c,m) {
+  return `<button class="trackrow" data-med="${c.id}|${m.id}">${pill(m.tone)}
+    <span><strong>${esc(m.name)}</strong><small>${esc(doseText(m))} · ${m.slots.map(s=>s.time).join(', ')}</small>
+    <small>${rangeText(m.start,medEnd(m))}</small><small>${patternText(m)}</small></span>${I('right')}</button>`;
+}
+function coursePage(c) {
+  const tabs={overview:'Обзор',schedule:'График',care:'Совместимость',progress:'Прогресс'};
+  const header=`<div class="tabs course-tabs">${Object.entries(tabs).map(([k,l])=>
+    `<button data-tab="${k}" class="${courseTab===k?'sel':''}">${l}</button>`).join('')}</div>`;
+  if (courseTab==='schedule') return header+courseSchedule(c);
+  if (courseTab==='care') return header+compatibility(c);
+  if (courseTab==='progress') return header+progressPage(c.id);
+  return header+`<div class="grid"><section class="card">
+    <div class="cardtitle"><h2>Препараты в курсе</h2><span class="count">${c.meds.length}</span></div>
+    ${c.meds.map(m=>medButton(c,m)).join('')}
+    ${c.demo?'<p class="note panel-pad">Учебный пример для знакомства с дневником.</p>':''}
+    ${c.doc?'<button class="minor panel-pad" data-doc="'+c.id+'">'+I('file')+'Открыть назначение</button>':''}
+    <button class="minor panel-pad" data-tab="care">${I('shield')}Совместимость курса</button></section>
+    <div class="stack">${goalsPage(c.id)}</div></div>`;
+}
+function courseMenu(c) {
+  modal('Управление курсом',`<div class="fields"><h3>${esc(c.name)}</h3>
+    <button class="minor" data-edit="${c.id}">Редактировать</button>
+    ${courseState(c)==='done'?'':`<button class="minor" data-action="pause">${c.paused?'Возобновить':'Приостановить'}</button>
+      <small>Пауза исключает приёмы из плана. Сроки из назначения сохраняются.</small>
+      <button class="minor" data-action="finish-course">Завершить курс</button>`}
+    <button class="danger" data-action="delete-course">Удалить курс</button></div>`);
+}
+function confirmCourseAction(c,remove) {
+  modal(remove?'Удалить курс?':'Завершить курс?',`<div class="fields">
+    <strong>${esc(c.name)}</strong><p>${remove?'Будут удалены отметки, документ и контрольные точки курса. Результаты анализов останутся в истории.':'Будущие приёмы исчезнут из расписания. История сохранится.'}</p>
+    <button class="btn ${remove?'red':''}" data-action="${remove?'delete-confirm':'finish-confirm'}">${remove?'Удалить':'Завершить'}</button>
+    <button class="minor" data-action="close">Отмена</button></div>`);
+}
+function changeCourse(c,mode) {
+  if (mode==='delete-confirm') {
+    const clean=map=>Object.fromEntries(Object.entries(map).filter(([k])=>!k.startsWith(c.id+'|')));
+    const courses=db.courses.filter(x=>x!==c);
+    const results=db.results.map(r=>r.course===c.id?{...r,courseName:c.name+' · архив',stage:stageOf(r)}:r);
+    const goals=db.goals.filter(g=>g.course!==c.id);
+    if (!commitData({...db,courses,goals,results,marks:clean(db.marks),intakeDetails:clean(db.intakeDetails)})) return;
+    if (c.doc) removeDocument(c.doc.id);
+    filter='active';
+    go('courses');
+    return;
+  }
+  if (mode==='finish-confirm') c.finished=now();
+  if (c.paused) {
+    (c.breaks??=[]).push({start:c.paused,end:now()});
+    delete c.paused;
+  } else if (!c.finished) c.paused=now();
+  filter=courseState(c);
+  if (save()) {closeModal();layout()}
+}
+function goalsPage(cid) {
+  const goals=db.goals.filter(g=>!cid||g.course===cid).sort((a,b)=>a.done-b.done||a.date.localeCompare(b.date));
+  return `<section class="card"><div class="cardtitle"><h2>Контрольные точки</h2>
+    <button class="link" data-action="goalnew">Добавить</button></div>
+    ${goals.map(g=>`<div class="goal-item"><button class="trackrow" data-goal="${g.id}">
+      ${box(g.done?'mint':'lilac',g.done?'check':g.kind)}<span><strong>${esc(g.kind==='lab'?'Сдача анализов':g.name)}</strong>
+      <small>${esc(g.kind==='lab'?g.name:course(g.course)?.name)} · ${fmt(g.date)}${g.done?' · Выполнено':''}</small></span>${I('right')}</button>
+      ${visitLabel(g)}${bookingButton(g)}</div>`).join('')||'<p class="muted">Запланируйте анализ или покупку.</p>'}
+  </section>`;
+}
 
 function schedule(cid){const items=plan(selected,cid),monday=shift(selected,-((date(selected).getDay()+6)%7)),n=items.filter(x=>x.done).length;return '<section class="card"><div class="cardtitle"><h2>График приёма</h2><span class="count">'+n+' из '+items.length+'</span></div><div class="subrow schedule-top"><strong>'+upper(fmt(selected,{month:'long',year:'numeric'}).replace(' г.',''))+'</strong><div class="stepper"><button data-step="-7" aria-label="Предыдущая неделя">'+I('left')+'</button><button data-step="7" aria-label="Следующая неделя">'+I('right')+'</button></div></div><div class="week">'+Array.from({length:7},(_,i)=>{let d=shift(monday,i);return '<button data-date="'+d+'" aria-label="'+fmt(d)+'" aria-pressed="'+(d===selected)+'" class="'+(d===selected?'sel ':'')+(d===now()?'actual':'')+'">'+['Пн','Вт','Ср','Чт','Пт','Сб','Вс'][i]+'<b>'+date(d).getDate()+'</b></button>'}).join('')+'</div><div class="schedule-list"><div class="subrow"><span>'+(selected===now()?'Сегодня, ':'')+fmt(selected)+'</span>'+(selected!==now()?'<button class="link" data-date="'+now()+'">К сегодня</button>':'<span>Приём</span>')+'</div><div data-timeline="'+esc(cid||'')+'">'+timeline(items,selected)+'</div></div><button class="minor timeline-actions" '+(cid?'data-tab="care"':'data-action="daily-care"')+'>'+I('shield')+'Совместимость '+(cid?'курса':'на день')+'</button></section>'}
 const next=(cid)=>db.goals.filter(x=>!x.done&&(!cid||x.course===cid)).sort((a,b)=>a.date.localeCompare(b.date))[0];
@@ -87,31 +226,38 @@ function nextGoal(cid) {
  const g=next(cid);
  if(!g)return '<button class="card milestone widebutton" data-action="goalnew"><h3>Добавить контрольную точку</h3><p>Запланируйте анализ или покупку</p></button>';
  const lab=g.kind==='lab';
- return `<section class="card milestone"><div class="flex gap">${box('lilac',g.kind)}<strong>Ближайшая веха</strong></div>
+ return `<section class="card milestone"><div class="flex gap">${box('lilac',g.kind)}<strong>Ближайшая контрольная точка</strong></div>
  <button class="goal-open" data-goal="${esc(g.id)}"><h3>${esc(lab?'Сдача анализов':g.name)}</h3><p>${esc(lab?g.name:course(g.course)?.name)}</p>
  <span class="deadline">${I('calendar')}До ${fmt(g.date)}</span></button>${visitLabel(g)}${bookingButton(g)}</section>`;
 }
-function coursesPage(){const list=db.courses.filter(c=>filter==='active'?active(c,now()):filter==='upcoming'?c.start>now():until(c)<now());return '<div class="course-tools"><button class="minor" data-action="new">'+I('plus')+'Добавить курс</button></div><div class="tabs">'+[['active','Текущие'],['upcoming','Предстоящие'],['done','Завершённые']].map(([k,l])=>'<button data-filter="'+k+'" class="'+(k===filter?'sel':'')+'">'+l+'</button>').join('')+'</div><div class="coursegrid">'+(list.map(c=>'<div class="card">'+courseRow(c)+'</div>').join('')||'<div class="card empty">Здесь пока нет курсов</div>')+'</div>'}
-function medButton(c,m){return '<button class="trackrow" data-med="'+c.id+'|'+m.id+'">'+pill(m.tone)+'<span><strong>'+esc(m.name)+'</strong><small>'+esc(doseText(m))+' · '+esc(m.time)+'</small></span>'+I('right')+'</button>'}
-function coursePage(c){return '<div class="tabs">'+[['overview','Обзор'],['schedule','График'],['care','Совместимость'],['progress','Прогресс']].map(([k,l])=>'<button data-tab="'+k+'" class="'+(courseTab===k?'sel':'')+'">'+l+'</button>').join('')+'</div>'+(courseTab==='care'?compatibility(c):courseTab==='progress'?progressPage(c.id):courseTab==='schedule'?schedule(c.id):'<div class="grid"><section class="card"><div class="cardtitle"><h2>Препараты в курсе</h2><span class="count">'+c.meds.length+'</span></div>'+c.meds.map(m=>medButton(c,m)).join('')+(c.demo?'<p class="note panel-pad">Пример курса для знакомства с дневником.</p>':'')+(c.doc?'<button class="minor panel-pad" data-doc="'+c.id+'">'+I('file')+'Открыть назначение</button>':'')+'<button class="minor panel-pad" data-tab="care">'+I('shield')+'Совместимость курса</button></section><div class="stack">'+nextGoal(c.id)+'<button class="minor" data-edit="'+c.id+'">'+I('settings')+'Изменить курс</button></div></div>')}
-function progressPage(cid){let t=now(),c=course(cid),all=db.courses.filter(x=>!cid||cid===x.id);let total=all.reduce((a,x)=>a+currentDay(x)*x.meds.length,0);let checked=Object.keys(db.marks).filter(k=>{let [a,b,d]=k.split('|'),x=course(a);return db.marks[k]&&x&&(!cid||cid===a)&&active(x,d)&&d<=t&&x.meds.some(m=>m.id===b)}).length;const stat=(v,l)=>'<div class="card stat"><strong>'+v+'</strong><small>'+l+'</small></div>';return '<div class="stats">'+stat(checked,'Отмечено приёмов')+stat(total?Math.round(100*checked/total)+'%':'0%','По плану к сегодня')+stat(c?currentDay(c):streak(),c?'День курса':'Дней в серии')+'</div><div class="grid"><section class="card"><h2>Приёмы за неделю</h2><p class="muted">Отмечено из запланированных</p><div class="chart">'+Array.from({length:7},(_,i)=>{const d=shift(t,i-6),a=plan(d,cid),n=a.filter(x=>x.done).length;return '<div class="col"><b>'+n+'/'+a.length+'</b><i><em style="height:'+(a.length?100*n/a.length:0)+'%"></em></i><span>'+fmt(d,{day:'numeric',month:'numeric'})+'</span></div>'}).join('')+'</div></section>'+nextGoal(cid)+'</div>'+resultsCard(cid)}
-function goalsPage(){return '<section class="card"><div class="cardtitle"><h2>План контроля</h2><button class="link" data-action="goalnew">Добавить</button></div>'+db.goals.slice().sort((a,b)=>a.done-b.done||a.date.localeCompare(b.date)).map(g=>'<button class="trackrow" data-goal="'+g.id+'">'+box(g.done?'mint':'lilac',g.done?'check':g.kind)+'<span><strong>'+esc(g.kind==='lab'?'Сдача анализов':g.name)+'</strong><small>'+esc(g.kind==='lab'?g.name:course(g.course)?.name)+' · '+fmt(g.date)+(g.done?' · Выполнено':'')+'</small></span>'+I('right')+'</button>').join('')+'</section>'}
-const articles=[
- ['file','mint','Как перенести назначение','Название, дозировка и время','Откройте «Добавить курс». Перепишите из назначения точное название, дозировку и срок. Для утреннего и вечернего приёма одного препарата добавьте две строки с разным временем.','В поле «Условия» сохраните формулировку врача. К курсу можно прикрепить исходный документ и свериться с ним позже.'],
- ['day','butter','Как вести дневник','Отметки и история приёма','Коснитесь кружка справа от препарата после приёма. Зелёная галочка означает, что приём отмечен. Повторное нажатие снимает отметку.','Выберите дату в календаре, чтобы проверить прошлый день. В разделе «Прогресс» показаны ваши отметки за неделю.'],
- ['flag','lilac','Когда поставить контрольную точку','Анализы и плановые докупки','Если в назначении указана дата контрольного анализа, откройте «Контрольные точки», выберите курс и укажите дату. Для докупки выберите тип «Покупка».','Ближайшая открытая задача появится на главном экране. После выполнения откройте её и нажмите «Отметить выполненной».']
-];
-function bookPage(){return '<div class="articles">'+articles.map(([i,t,l,s],n)=>'<button class="card article" data-article="'+n+'">'+box(t,i)+'<h3>'+l+'</h3><p>'+s+'</p></button>').join('')+'</div>'}
-function profilePage(){let actions=[['name','user','Имя профиля',db.name],['docs','file','Мои назначения','Прикреплённые документы'],['progress','lab','Анализы и результаты','История измерений'],['reminders','bell','Напоминания',db.reminders?'Включены в открытом дневнике':'Выключены'],['lab','flag','Контрольные точки','Анализы и докупки'],['book','book','Полезное','Гайды по дневнику']];return '<section class="card"><div class="bio"><span class="avatar">'+esc(db.name.slice(0,1))+'</span><div><h2>'+esc(db.name)+'</h2><p class="muted">Личный дневник</p></div></div>'+actions.map(([k,i,l,s])=>'<button class="trackrow" '+(['book','lab','progress'].includes(k)?'data-route':'data-action')+'="'+k+'">'+box('mint',i)+'<span><strong>'+l+'</strong><small>'+esc(s)+'</small></span>'+I('right')+'</button>').join('')+'<p class="note panel-pad">Записи и назначения хранятся в этом браузере на вашем устройстве.</p></section>'}
+function coursesPage(){
+ if (!db.courses.length) return emptyCourses();
+ const list=db.courses.filter(c=>courseState(c)===filter);
+ 
+return '<div class="course-tools"><button class="minor" data-action="new">'+I('plus')+'Добавить курс</button></div><div class="tabs">'+[['active','Текущие'],['upcoming','Предстоящие'],['done','Завершённые']].map(([k,l])=>'<button data-filter="'+k+'" class="'+(k===filter?'sel':'')+'">'+l+'</button>').join('')+'</div><div class="coursegrid">'+(list.map(c=>'<div class="card">'+courseRow(c)+'</div>').join('')||'<div class="card empty">Здесь пока нет курсов</div>')+'</div>'}
+function progressPage(cid) {
+ if (!db.courses.length && !db.results.length) return emptyCourses();
+ if (!db.courses.length) return resultsCard();
+ const t=now(),c=course(cid),{total,checked}=progressTotals(cid);
+ 
+const stat=(v,l)=>'<div class="card stat"><strong>'+v+'</strong><small>'+l+'</small></div>';return '<div class="stats">'+stat(checked,'Отмечено приёмов')+stat(total?Math.round(100*checked/total)+'%':'0%','По плану к сегодня')+stat(c?currentDay(c):streak(),c?'День курса':'Дней в серии')+'</div><div class="grid"><section class="card"><h2>Приёмы за неделю</h2><p class="muted">Отмечено из запланированных</p><div class="chart">'+Array.from({length:7},(_,i)=>{const d=shift(t,i-6),a=plan(d,cid),n=a.filter(x=>x.done).length;return '<div class="col"><b>'+(a.length?n+'/'+a.length:'—')+'</b><i><em style="height:'+(a.length?100*n/a.length:0)+'%"></em></i><span>'+fmt(d,{day:'numeric',month:'numeric'})+'</span></div>'}).join('')+'</div></section>'+goalsPage(cid)+'</div>'+resultsCard(cid)}
+
 let objectURL;
 function modal(title,body){let m=el('#modal');if(objectURL){URL.revokeObjectURL(objectURL);objectURL=null}m.innerHTML='<div class="modalwrap"><div class="cardtitle"><h2 id="dialog-title">'+esc(title)+'</h2><button class="plain" data-action="close" aria-label="Закрыть">'+I('x')+'</button></div>'+body+'</div>';if(!m.open)m.showModal();m.scrollTop=0}
 function closeModal(){el('#modal').close()}
 function say(t){clearTimeout(toastTimer);el('#toast').textContent=t;el('#toast').className='show';toastTimer=setTimeout(()=>el('#toast').className='',2600)}
-function go(to){if(to==='day'){selected=now();window.scrollTo(0,0)}if(el('#modal').open)closeModal();if(location.hash==='#'+to)layout();else location.hash=to}
+function go(to,keepDate=false) {
+  if (to==='day' && !keepDate) selected=now();
+  if (el('#modal').open) closeModal();
+  if (location.hash==='#'+to) {
+    layout();
+    window.scrollTo(0,0);
+  } else location.hash=to;
+}
 function details(cid,mid,day) {
- const c=course(cid),m=(day && db.intakeDetails[markKey(cid,mid,day)])||c?.meds.find(x=>x.id===mid);
+ const c=course(cid),m=day?plan(day,cid).find(x=>x.m.id===mid)?.m:c?.meds.find(x=>x.id===mid);
  if(!c||!m)return;
- const info=[['Количество на приём',m.dose],['Содержание в единице',m.strength||'Не указано'],['Доза на приём',m.amount||'Не указана'],['Время',m.time],['Условия из назначения',m.note||'Не указаны'],['Срок курса',fmt(c.start)+' — '+fmt(until(c))]];
+ const info=[['Количество на приём',m.dose],['Содержание в единице',m.strength||'Не указано'],['Доза на приём',m.amount||'Не указана'],['Время',day?m.time:m.slots.map(s=>s.time).join(', ')],['Приём пищи',m.meal||'Не указано'],['Из назначения врача',m.note||'Нет примечаний'],['Период',rangeText(m.start||c.start,m.start?medEnd(m):until(c))],['Схема',patternText(m)]];
  const tips=matchedRules([m]);
  modal('Карточка препарата',`<div class="detailbig">${pill(m.tone)}<div><h3>${esc(m.name)}</h3><p class="muted">${esc(doseText(m))}</p></div></div>
  <dl class="detail-list">${info.map(([l,v])=>'<div><dt>'+l+'</dt><dd>'+esc(v)+'</dd></div>').join('')}</dl>
@@ -123,105 +269,214 @@ function goalDetails(id) {
  const g=db.goals.find(x=>x.id===id);if(!g)return;
  const lab=g.kind==='lab';
  modal(lab?'Сдача анализов':g.name,`<div class="detailbig">${box('lilac',g.kind)}<div><strong>${esc(lab?g.name:course(g.course)?.name)}</strong><p class="muted">До ${fmt(g.date)}</p></div></div>
- ${visitLabel(g)}${bookingButton(g)}<button class="minor panel-pad" data-finish="${esc(g.id)}">${I('check')}${g.done?'Вернуть в план':lab?'Отметить сдачу анализов':'Отметить выполненной'}</button>`);
+ ${visitLabel(g)}${bookingButton(g)}
+ ${g.done&&lab&&course(g.course)?.demo?demoResultButton(g):''}
+ ${g.done&&lab?'<button class="btn book-lab" data-action="resultnew" data-cid="'+g.course+'">Добавить результат</button>':''}<button class="minor panel-pad" data-finish="${esc(g.id)}">${I('check')}${g.done?'Вернуть в план':lab?'Отметить сдачу анализов':'Отметить выполненной'}</button>`);
 }
 function newGoal(){const cid=getRoute()[1];modal('Добавить контрольную точку','<form id="goalform" class="fields"><label>Курс<select required name="course">'+db.courses.map(c=>'<option value="'+c.id+'" '+(c.id===cid?'selected':'')+'>'+esc(c.name)+'</option>').join('')+'</select></label><label>Тип<select name="kind"><option value="lab">Анализ</option><option value="cart">Покупка</option><option value="flag">Другая задача</option></select></label><label>Название<input name="name" required maxlength="100" placeholder="Например, сдать анализ"></label><label>Дата<input type="date" name="date" required value="'+now()+'"></label><button class="btn">Сохранить</button></form>')}
-function medFields(m={},n=1){return '<fieldset data-mid="'+(m.id||id())+'" data-tone="'+(m.tone||['butter','peach','rose','mint'][(n-1)%4])+'"><legend>Приём '+n+'</legend><label>Препарат<input name="medname" maxlength="80" placeholder="Название из назначения" required value="'+esc(m.name)+'"></label><div class="pair"><label>Количество на приём<input name="dose" required maxlength="70" placeholder="1 капсула" value="'+esc(m.dose)+'"></label><label>Время<input name="time" type="time" required value="'+esc(m.time||'08:00')+'"></label></div><label>Содержание в единице или концентрация<input name="strength" maxlength="80" placeholder="Например, 500 МЕ в капле или 10 мг/мл" value="'+esc(m.strength)+'"></label><label>Доза на приём по назначению<input name="amount" maxlength="80" placeholder="Например, 2 000 МЕ" value="'+esc(m.amount)+'"></label><label>Условия из назначения<input name="note" maxlength="100" placeholder="Как указано в назначении" value="'+esc(m.note)+'"></label><button type="button" class="danger" data-action="remove-med">Удалить приём</button></fieldset>'}
-function showCourseForm(cid,example=null,attachment=null){let c=cid?course(cid):example;modal(cid?'Изменить курс':example?'Проверить поля курса':'Добавить курс','<form id="courseform" class="fields" data-id="'+(c?.id||'')+'" data-example="'+(example?'true':'false')+'">'+(example?'<p class="note">Поля заполнены из учебного образца. Проверьте дозировки, время и длительность. Курс появится в расписании после сохранения.</p><details class="review-source"><summary>Сверить с образцом</summary>'+samplePaper()+'</details>':'')+'<label>Название курса<input name="name" maxlength="80" required placeholder="Например, витамины на месяц" value="'+esc(c?.name)+'"></label><div class="pair"><label>Начало<input required type="date" name="start" value="'+(c?.start||now())+'"></label><label>Длительность, дней<input required type="number" inputmode="numeric" name="length" min="1" max="3660" value="'+(c?.length||30)+'"></label></div><div class="fields" id="medfields">'+(c?.meds||[{}]).map((m,i)=>medFields(m,i+1)).join('')+'</div><button type="button" class="minor" data-action="add-med">'+I('plus')+'Добавить ещё приём</button><div id="form-care" aria-live="polite"></div><label>Назначение <span class="uploadnote">'+esc(attachment?.name||c?.doc?.name||'Можно приложить фото или PDF до 10 МБ.')+'</span><input name="file" type="file" accept="image/*,application/pdf"></label><button class="btn">'+(cid?'Сохранить изменения':example?'Подтвердить и создать курс':'Создать курс')+'</button></form>');el('#courseform').sourceFile=attachment;syncFields()}
-function syncFields(){const fields=el('#medfields')?.querySelectorAll('fieldset')||[];fields.forEach((f,i)=>{f.querySelector('legend').textContent='Приём '+(i+1);f.querySelector('.danger').hidden=fields.length===1});updateFormCare()}
-function updateFormCare(){
- const target=el('#form-care');if(!target)return;
- const meds=[...el('#medfields').querySelectorAll('fieldset')].map(f=>({name:f.elements.medname.value,dose:f.elements.dose.value,strength:f.elements.strength.value,note:f.elements.note.value}));
- const tips=matchedRules(meds);
- target.innerHTML=tips.length?'<h3>Подсказки к схеме</h3>'+careList(tips):'';
-}
-document.addEventListener('input',e=>{if(e.target.closest('#medfields'))updateFormCare()});
+
 function openFilesDB(){return new Promise((ok,fail)=>{let r=indexedDB.open('bless-you-documents',1);r.onupgradeneeded=()=>r.result.createObjectStore('files');r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error)})}
-async function fileOp(k,file){let dbi=await openFilesDB();return new Promise((ok,fail)=>{const tx=dbi.transaction('files',file?'readwrite':'readonly');const s=tx.objectStore('files');const r=file?s.put(file,k):s.get(k);tx.oncomplete=()=>{dbi.close();ok(r.result)};tx.onabort=tx.onerror=()=>{dbi.close();fail(tx.error)}})}
+async function fileOp(k,file){let dbi=await openFilesDB();return new Promise((ok,fail)=>{const tx=dbi.transaction('files',file!==undefined?'readwrite':'readonly');const s=tx.objectStore('files');const r=file===null?s.delete(k):file?s.put(file,k):s.get(k);tx.oncomplete=()=>{dbi.close();ok(r.result)};tx.onabort=tx.onerror=()=>{dbi.close();fail(tx.error)}})}
+function removeDocument(key) {
+ fileOp(key,null).catch(()=>say('Не удалось удалить локальный файл назначения'));
+}
 async function docView(cid){let c=course(cid);if(!c?.doc)return;try{const f=await fileOp(c.doc.id);if(!f)throw Error();modal('Назначение','<p class="muted">'+esc(f.name)+'</p><div id="docpreview"></div>');objectURL=URL.createObjectURL(f);const area=el('#docpreview');if(['image/png','image/jpeg','image/webp','image/gif','image/avif'].includes(f.type)){const im=new Image();im.src=objectURL;im.alt='Загруженное назначение';im.style='max-width:100%;margin:12px 0';area.append(im)}let a=document.createElement('a');a.href=objectURL;a.download=f.name;a.textContent='Скачать документ';a.className='doclink';area.append(a)}catch{say('Не удалось открыть документ на этом устройстве')}}
 function notices(){const list=db.goals.filter(x=>!x.done).sort((a,b)=>a.date.localeCompare(b.date));modal('Уведомления',list.map(g=>'<button class="trackrow" data-goal="'+g.id+'">'+box('lilac',g.kind)+'<span><strong>'+esc(g.name)+'</strong><small>До '+fmt(g.date)+'</small></span>'+I('right')+'</button>').join('')||'<p class="empty">Новых уведомлений нет</p>')}
-function action(k,b){
- switch(k){
- case 'close':closeModal();break;
- case 'new':chooseCourseEntry();break;
- case 'manual':showCourseForm();break;
- case 'scan':scanPage();break;
- case 'take-photo':el('#camera-input').click();break;
- case 'pick-file':el('#scan-input').click();break;
- case 'recognize':showCourseForm(null,examplePrescription());break;
- case 'from-file':showCourseForm(null,null,el('#scan-preview').sourceFile);break;
- case 'notices':notices();break;
- case 'daily-care':{const rules=matchedRules(plan(selected).map(x=>x.m));modal('Совместимость на день','<p class="muted">'+fmt(selected)+'</p>'+ (rules.length?careList(rules):'<p class="note">Для схемы на этот день подсказок в справочнике пока нет.</p>')+'<p class="care-foot">Показаны только известные справочнику сочетания. Следуйте назначению врача.</p>');break}
- case 'goalnew':newGoal();break;
- case 'resultnew':newResult();break;
- case 'add-med':{const f=el('#medfields');f.insertAdjacentHTML('beforeend',medFields({},f.children.length+1));syncFields();f.lastElementChild.querySelector('input').focus();break}
- case 'remove-med':b.closest('fieldset').remove();syncFields();break;
- case 'name':modal('Имя профиля','<form id="nameform" class="fields"><label>Ваше имя<input name="name" required maxlength="40" value="'+esc(db.name)+'"></label><button class="btn">Сохранить</button></form>');break;
- case 'reminders':modal('Напоминания','<form id="remindform" class="fields"><p class="muted">В назначенное время открытый дневник покажет напоминание о приёме.</p><label><span class="flex gap"><input type="checkbox" name="enabled" '+(db.reminders?'checked':'')+'>Напоминать о приёме</span></label><button class="btn">Сохранить</button></form>');break;
- case 'docs':{const cs=db.courses.filter(c=>c.doc);modal('Мои назначения',cs.map(c=>'<button class="trackrow" data-doc="'+c.id+'">'+box('mint','file')+'<span><strong>'+esc(c.doc.name)+'</strong><small>'+esc(c.name)+'</small></span></button>').join('')||'<p class="empty">Документов пока нет. Прикрепите назначение в форме курса.</p>');break}
- }}
-document.addEventListener('click',e=>{let b=e.target.closest('button');if(!b)return;const d=b.dataset;
- if(d.action)action(d.action,b);
- else if(d.route)go(d.route);
- else if(d.course){courseTab='overview';go('course/'+d.course)}
- else if(d.tab){courseTab=d.tab;layout()}
- else if(d.date||d.step){selected=d.date||shift(selected,Number(d.step));layout()}
- else if(d.tick){if(db.marks[d.tick]){delete db.marks[d.tick];delete db.intakeDetails[d.tick]}else{const [cid,mid]=d.tick.split('|');const m=course(cid)?.meds.find(m=>m.id===mid);if(!m)return;db.marks[d.tick]=true;db.intakeDetails[d.tick]={...m}}save();layout();say(db.marks[d.tick]?'Приём отмечен':'Отметка снята')}
- else if(d.med)details(...d.med.split('|'));
- else if(d.filter){filter=d.filter;layout()}
- else if(d.labs)labChooser(d.labs);
- else if(d.goal)goalDetails(d.goal);
- else if(d.finish){let g=db.goals.find(x=>x.id===d.finish);g.done=!g.done;save();closeModal();layout();say(g.done?'Контрольная точка выполнена':'Задача возвращена в план')}
- else if(d.edit)showCourseForm(d.edit);
- else if(d.doc)docView(d.doc);
- else if(d.article!==undefined){const a=articles[Number(d.article)];modal(a[2],'<div class="info"><p>'+a[4]+'</p><p>'+a[5]+'</p></div>')}
+function action(k,b) {
+  const c=course(getRoute()[1]);
+  const field=b.closest('fieldset');
+  switch(k) {
+    case 'close': closeModal(); break;
+    case 'demo': {
+      if (db.courses.length) return;
+      const example=seed();
+      example.courses.forEach(migrateCourse);
+      const results=[[-3,24],[0,32]].map(([delta,value])=>({
+        id:id(),name:'Ферритин',date:shift(now(),delta),course:'vit',unit:'нг/мл',value
+      }));
+      for (const demo of example.courses) {
+        const oldId=demo.id;
+        demo.id=id();
+        for (const r of results) if (r.course===oldId) r.course=demo.id;
+        for (const g of example.goals) if (g.course===oldId) g.course=demo.id;
+        for (const key of Object.keys(example.marks)) {
+          if (!key.startsWith(oldId+'|')) continue;
+          example.marks[key.replace(oldId+'|',demo.id+'|')]=true;
+          delete example.marks[key];
+        }
+      }
+      const updated={...db,courses:example.courses,marks:example.marks,goals:example.goals,
+        results:[...results,...db.results],offerPending:!db.offerSeen};
+      addSnapshots(updated);
+      if (commitData(updated)) go('day');
+      break;
+    }
+    case 'new': chooseCourseEntry(); break;
+    case 'manual': showCourseForm(); break;
+    case 'scan': scanPage(); break;
+    case 'take-photo': el('#camera-input').click(); break;
+    case 'pick-file': el('#scan-input').click(); break;
+    case 'recognize': showCourseForm(null,examplePrescription()); break;
+    case 'from-file': showCourseForm(null,null,el('#scan-preview').sourceFile); break;
+    case 'notices': notices(); break;
+    case 'trial-visit': {
+      const f=el('#visitform');
+      f.elements.lab.value='ИНВИТРО';
+      f.elements.when.value=now()+'T09:00';
+      f.dataset.trial='true';
+      f.requestSubmit();
+      break;
+    }
+    case 'trial-result': demoResult(b.dataset.gid);break;
+    case 'daily-care': {
+      const meds=plan(selected).map(x=>x.m);
+      const rules=matchedRules(meds);
+      modal('Совместимость на день','<p class="muted">'+fmt(selected)+'</p>'+routineSummary(meds)+
+        (rules.length?careList(rules):'<p class="note">Для схемы на этот день подсказок в справочнике пока нет.</p>')+
+        '<p class="care-foot">Показаны только известные справочнику сочетания. Следуйте назначению врача.</p>');
+      break;
+    }
+    case 'menu': courseMenu(c); break;
+    case 'finish-course': confirmCourseAction(c,false); break;
+    case 'delete-course': confirmCourseAction(c,true); break;
+    case 'pause': case 'delete-confirm': case 'finish-confirm': changeCourse(c,k); break;
+    case 'goalnew': newGoal(); break;
+    case 'resultnew': newResult(undefined,b.dataset.cid||getRoute()[1]); break;
+    case 'add-med': {
+      const f=el('#medfields');
+      f.insertAdjacentHTML('beforeend',medFields({},f.children.length+1));
+      syncFields();
+      f.lastElementChild.querySelector('input').focus(); break;
+    }
+    case 'remove-med': field.remove();syncFields();break;
+    case 'add-time':
+      field.querySelector('.times').insertAdjacentHTML('beforeend',timeRow({id:id(),time:''}));
+      syncFields();field.querySelector('.time-row:last-child input').focus();break;
+    case 'remove-time': b.closest('.time-row').remove();syncFields();break;
+    case 'use-count': {
+      const count=calculateQuantity(readMed(field));
+      if (count) {
+        field.elements.dose.value=count;
+        field.dataset.calculated=count;
+      }
+      syncFields();break;
+    }
+    case 'meal-time': {
+      const input=field.querySelector('.time-row:last-child input');
+      if (!input.value || input.value===b.dataset.clock || confirm('Изменить время с '+input.value+' на '+b.dataset.clock+'?')) {
+        input.value=b.dataset.clock;syncFields();
+      }
+      break;
+    }
+    case 'about': aboutPage(); break;
+    case 'help': showHelp(); break;
+    case 'routine': modal('Распорядок дня','<form class="fields" id="routineform">'+routineInputs()+'<button class="btn">Сохранить</button></form>');break;
+    case 'clear-routine':
+      for (const key of Object.keys(routineFields)) b.form.elements[key].value='';
+      syncFields();break;
+    case 'plus': showPlus();layout();break;
+    case 'dismiss': if (commitData({...db,offerSeen:true,offerPending:false})) layout();break;
+    case 'subscribe': case 'unsubscribe':
+      if (commitData({...db,plus:k==='subscribe'})) {layout();showPlus()}
+      break;
+    case 'reminders':
+      modal('Напоминания',`<form id="remindform" class="fields"><p class="muted">В назначенное время открытый дневник покажет напоминание о приёме.</p>
+        <label><span class="flex gap"><input type="checkbox" name="enabled" ${db.reminders?'checked':''}>Напоминать о приёме</span></label>
+        <button class="btn">Сохранить</button></form>`);break;
+    case 'docs': {
+      const courses=db.courses.filter(c=>c.doc);
+      modal('Мои назначения',courses.map(c=>`<button class="trackrow" data-doc="${c.id}">${box('mint','file')}
+        <span><strong>${esc(c.doc.name)}</strong><small>${esc(c.name)}</small></span>${I('right')}</button>`).join('')||
+        '<p class="empty">Документов пока нет. Прикрепите назначение в форме курса.</p>');
+      break;
+    }
+  }
+}
+function toggleMark(k) {
+  const [cid,mid,d]=k.split('|');
+  if (d>now() || getRoute()[0] && getRoute()[0]!=='day') return;
+  if (db.marks[k]) {
+    delete db.marks[k];
+    delete db.intakeDetails[k];
+  } else {
+    const item=plan(d,cid).find(x=>x.m.id===mid);
+    if (!item) return;
+    db.marks[k]=true;
+    db.intakeDetails[k]={...item.m};
+  }
+  if (!save()) return;
+  if (db.marks[k] && db.offerPending && !db.offerSeen && d===now()) showPlus();
+  else say(db.marks[k]?'Приём отмечен':'Отметка снята');
+  layout();
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button');
+  if (!b || formBusy) return;
+  const d=b.dataset;
+  if (d.action) action(d.action,b);
+  else if (d.route) go(d.route);
+  else if (d.course) {
+    const c=course(d.course);
+    selected=courseState(c)==='upcoming'?c.start:courseState(c)==='done'?until(c):now();
+    courseTab='overview';go('course/'+d.course);
+  }
+  else if (d.tab) {courseTab=d.tab;layout()}
+  else if (d.date || d.step) {selected=d.date||shift(selected,Number(d.step));layout()}
+  else if (d.tick) toggleMark(d.tick);
+  else if (d.med) details(...d.med.split('|'));
+  else if (d.filter) {filter=d.filter;layout()}
+  else if (d.labs) labChooser(d.labs);
+  else if (d.goal) goalDetails(d.goal);
+  else if (d.finish) {
+    const g=db.goals.find(x=>x.id===d.finish);
+    g.done=!g.done;
+    if (!save()) return;
+    layout();
+    if (g.done && g.kind==='lab') goalDetails(g.id);
+    else {closeModal();say(g.done?'Контрольная точка выполнена':'Задача возвращена в план')}
+  }
+  else if (d.edit) showCourseForm(d.edit);
+  else if (d.doc) docView(d.doc);
+  else if (d.category) {category=d.category;layout()}
+  else if (d.result) newResult(d.result);
 });
-document.addEventListener('submit',async e=>{e.preventDefault();const f=e.target,data=new FormData(f),v=k=>String(data.get(k)||'').trim();if(formBusy)return;
- if(f.id==='courseform'){const fields=[...f.querySelectorAll('fieldset')];if(!v('name')||fields.some(x=>!x.elements.medname.value.trim()||!x.elements.dose.value.trim())){say('Заполните название и дозировку');return}
- let orig=course(f.dataset.id),cid=orig?.id||id(),doc=orig?.doc;const picked=data.get('file');const file=picked?.size?picked:f.sourceFile;
- if(file?.size&&(file.size>10*1024*1024||!(file.type.startsWith('image/')||file.type==='application/pdf'))){say('Выберите изображение или PDF до 10 МБ');return}
- formBusy=true;const submit=f.querySelector('button.btn');submit.disabled=true;
- try{if(file?.size){const fid=id();await fileOp(fid,file);doc={id:fid,name:file.name}}
- let c={id:cid,name:v('name'),start:v('start'),length:Number(v('length')),tone:orig?.tone||'mint',demo:!!orig?.demo||f.dataset.example==='true',doc,meds:fields.map(s=>({id:s.dataset.mid,tone:s.dataset.tone,name:s.elements.medname.value.trim(),dose:s.elements.dose.value.trim(),strength:s.elements.strength.value.trim(),amount:s.elements.amount.value.trim(),time:s.elements.time.value,note:s.elements.note.value.trim()}))};
- db.courses=orig?db.courses.map(x=>x.id===cid?c:x):[...db.courses,c];if(!save())return;courseTab='overview';go('course/'+cid);say(orig?'Курс обновлён':'Курс создан')
- }catch{say('Не удалось сохранить назначение. Проверьте свободное место.')}finally{formBusy=false;submit.disabled=false}return}
- if(f.id==='visitform'){
-  const g=db.goals.find(x=>x.id===f.dataset.id && x.kind==='lab');
-  if(!g||!labs.some(l=>l.name===v('lab')))return;
-  g.visit={lab:v('lab'),when:v('when')};if(!save())return;
-  layout();goalDetails(g.id);say('Визит сохранён в дневнике');return
- }
- if(f.id==='resultform'){
-  const name=v('metric'),unit=v('unit');if(!name||!unit)return;
-  db.results.push({id:id(),course:v('course'),name,unit,date:v('date'),value:Number(v('value'))});
-  selectedMetric=metricKey({name,unit})
- }
- else if(f.id==='goalform'){if(!v('name'))return;db.goals.push({id:id(),name:v('name'),course:v('course'),date:v('date'),kind:v('kind'),done:false})}
- else if(f.id==='nameform'){if(!v('name'))return;db.name=v('name')}
- else if(f.id==='remindform')db.reminders=data.has('enabled');
- save();closeModal();layout();say('Сохранено');
+document.addEventListener('submit',async e=>{
+  e.preventDefault();
+  const f=e.target,data=new FormData(f),v=k=>String(data.get(k)||'').trim();
+  if (formBusy) return;
+  switch (f.id) {
+    case 'courseform': await submitCourse(f);return;
+    case 'visitform': {
+      const g=db.goals.find(x=>x.id===f.dataset.id && x.kind==='lab');
+      if (!g || !labs.some(l=>l.name===v('lab'))) return;
+      g.visit={lab:v('lab'),when:v('when'),demo:f.dataset.trial==='true'};
+      if (save()) {layout();goalDetails(g.id)}
+      return;
+    }
+    case 'resultform':
+      if (!recordResult(f,v)) return;
+      if (getRoute()[0]==='course') courseTab='progress';
+      break;
+    case 'goalform':
+      if (!v('name')) return;
+      db.goals.push({id:id(),name:v('name'),course:v('course'),date:v('date'),kind:v('kind'),done:false});break;
+    case 'aboutform':
+      if (!v('name')) return;
+      db.name=v('name');db.about={birthday:v('birthday'),sex:v('sex'),height:v('height'),weight:v('weight')};break;
+    case 'routineform': db.routine=readRoutine(f);break;
+    case 'remindform': db.reminders=data.has('enabled');break;
+    default: return;
+  }
+  if (!save()) return;
+  closeModal();
+  if (f.id==='resultform' && getRoute()[0]!=='course') go('progress');
+  else layout();
+  say('Сохранено');
 });
+
 el('#modal').addEventListener('close',()=>{if(objectURL){URL.revokeObjectURL(objectURL);objectURL=null}});
 el('#modal').addEventListener('click',e=>{if(e.target===el('#modal')){let r=e.target.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeModal()}});
-window.addEventListener('hashchange',()=>{if(el('#modal').open)closeModal();layout();window.scrollTo(0,0)});
+window.addEventListener('hashchange',()=>{if(getRoute()[0]==='course')courseTab='overview';if(el('#modal').open)closeModal();layout();window.scrollTo(0,0)});
 let lastMinute='',lastDay=now();setInterval(()=>{let t=now();if(t!==lastDay){if(selected===lastDay)selected=t;lastDay=t;layout()}let s=nowLabel();if(t+s===lastMinute)return;lastMinute=t+s;updateClock();if(!db.reminders)return;const due=plan(t).filter(x=>!x.done&&x.m.time===s);if(due.length)say('Время приёма: '+due.map(x=>x.m.name).join(', '))},10000);
 layout();
 
-function metricKey(r){return JSON.stringify([r.name.trim().toLowerCase(),r.unit.trim().toLowerCase()])}
-function resultsCard(cid){
- const available=db.results.filter(r=>!cid||r.course===cid);
- const groups=new Map(available.map(r=>[metricKey(r),r]));
- const current=groups.has(selectedMetric)?selectedMetric:groups.keys().next().value;
- const history=available.filter(r=>metricKey(r)===current).sort((a,b)=>a.date.localeCompare(b.date));
- const heading='<div class="cardtitle"><h2>Динамика анализов</h2><button class="link" data-action="resultnew">Добавить результат</button></div>';
- if(!history.length)return '<section class="card panel-pad">'+heading+'<p class="muted panel-pad">Запишите показатель из бланка анализа. Здесь появится история измерений по датам.</p></section>';
- const options=Array.from(groups,([k,r])=>'<option value="'+esc(k)+'" '+(current===k?'selected':'')+'>'+esc(r.name)+' · '+esc(r.unit)+'</option>').join('');
- const rows=history.slice().reverse().map(r=>'<tr><td>'+fmt(r.date,{day:'numeric',month:'short',year:'numeric'})+'</td><td>'+esc(r.value.toLocaleString('ru-RU',{maximumFractionDigits:8}))+' '+esc(r.unit)+'</td><td>'+esc(course(r.course)?.name)+'</td></tr>').join('');
- return '<section class="card panel-pad">'+heading+'<label class="metric-select">Показатель <select id="metric">'+options+'</select></label><div class="tablewrap"><table><thead><tr><th>Дата</th><th>Результат</th><th>Курс</th></tr></thead><tbody>'+rows+'</tbody></table></div></section>'
-}
-function newResult(){
- const cid=getRoute()[1];
- const options=db.courses.map(c=>'<option value="'+c.id+'" '+(c.id===cid?'selected':'')+'>'+esc(c.name)+'</option>').join('');
- modal('Записать результат','<form id="resultform" class="fields"><label>Курс<select name="course" required>'+options+'</select></label><label>Показатель<input name="metric" placeholder="Например, ферритин" required maxlength="70"></label><div class="pair"><label>Значение<input name="value" type="number" step="any" required inputmode="decimal"></label><label>Единицы<input name="unit" placeholder="Из бланка" required maxlength="24"></label></div><label>Дата анализа<input name="date" type="date" value="'+now()+'" max="'+now()+'" required></label><button class="btn">Сохранить результат</button></form>')
-}
-document.addEventListener('change',e=>{if(e.target.id==='metric'){selectedMetric=e.target.value;layout()}});

@@ -24,9 +24,9 @@ function scanPage(file) {
   modal('Сканировать назначение', `<div class="scan-pane">
     <div class="cardtitle"><h3>${source}</h3><span class="scan-badge">Прототип</span></div>
     <div class="scan-frame" id="scan-preview">${file?'':samplePaper()}</div>
-    <p class="muted">${file?'Для своего файла перенесите данные вручную. Распознавание можно попробовать на учебном образце.':'На учебном образце приложение заполнит поля курса. Перед сохранением их можно проверить и изменить.'}</p>
-    <button class="btn" data-action="${file?'from-file':'recognize'}">${I(file?'file':'camera')}${file?'Внести данные с документа':'Распознать пример'}</button>
-    ${file?'<button class="link" data-action="scan">Посмотреть учебный образец</button>':''}
+    <p class="muted">${file?'Распознавание назначения скоро появится. Пока вы можете заполнить данные вручную или попробовать автоматическое заполнение на примере.':'На учебном образце приложение заполнит поля курса. Перед сохранением их можно проверить и изменить.'}</p>
+    <button class="btn" data-action="${file?'from-file':'recognize'}">${I(file?'file':'camera')}${file?'Заполнить вручную':'Распознать пример'}</button>
+    ${file?'<button class="link" data-action="scan">Попробовать на примере</button>':''}
     <div class="scan-uploads"><button class="minor" data-action="take-photo">${I('camera')}Снять фото</button>
     <button class="minor" data-action="pick-file">${I('file')}Выбрать файл</button></div>
     <input id="camera-input" type="file" accept="image/*" capture="environment" hidden>

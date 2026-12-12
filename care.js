@@ -36,11 +36,16 @@ function matchedRules(meds, focus=meds) {
 function careList(rules) {
   return rules.map(r=>`<article class="care-rule ${r.type}"><div>${I(r.type==='warn'?'clock':'book')}<strong>${r.title}</strong></div><p>${r.short}</p><a href="${r.source}" target="_blank" rel="noopener noreferrer">Источник · ${r.publisher}</a></article>`).join('');
 }
+function routineSummary(meds) {
+  return meds.flatMap(m=>routineHints(m).map(h=>
+    `<p class="hint-box">${esc(m.name)} · ${esc(m.time)}. ${esc(h)}</p>`)).join('');
+}
 function compatibility(c) {
-  const overlapping=db.courses.filter(other=>other.start<=until(c) && until(other)>=c.start);
+  const overlapping=db.courses.filter(other=>other===c || (!other.paused && other.start<=until(c) && until(other)>=c.start));
   const rules=matchedRules(overlapping.flatMap(other=>other.meds),c.meds);
   return `<section class="card care-panel"><div class="cardtitle"><h2>Совместимость курса</h2>${I('shield')}</div>
     <p class="muted">Учитываются препараты курса и курсов с пересекающимися датами.</p>
+    ${routineSummary(c.meds.flatMap(m=>m.slots.map(slot=>({...m,time:slot.time}))))}
     ${rules.length?careList(rules):'<p class="note">Для этих названий в справочнике пока нет подсказок.</p>'}
     <p class="care-foot">Справочник охватывает отдельные вещества и сочетания для приёма внутрь. Отсутствие подсказки не подтверждает совместимость.</p></section>`;
 }
@@ -65,10 +70,14 @@ function timeline(items,d) {
     const snapshot=db.intakeDetails[markKey(c.id,m.id,d)];
     const med=done && snapshot?snapshot:m;
     const hint=matchedRules([med])[0];
-    const hintText=hint?`<p class="day-hint ${hint.type}">${I(hint.type==='warn'?'clock':'book')}${hint.short}</p>`:'';
+    const hintText=routineHints(med).map(h=>'<p class="day-hint">'+esc(h)+'</p>').join('')+(hint?`<p class="day-hint ${hint.type}">${I(hint.type==='warn'?'clock':'book')}${hint.short}</p>`:'');
     const key=esc([c.id,m.id,d].join('|'));
-    return {time:med.time,html:`<div class="tl-event ${done?'checked':''}"><time>${esc(med.time)}</time><div class="tl-body"><div class="dose"><button class="med-open" data-med="${key}">${pill(med.tone)}<span><strong>${esc(med.name)}</strong><small>${esc(doseText(med))}</small>${med.note?'<small>'+esc(med.note)+'</small>':''}</span></button><button class="tick ${done?'on':''}" data-tick="${key}" aria-label="${esc((done?'Снять отметку: ':'Отметить приём: ')+med.name)}" aria-pressed="${done}" ${d>now()?'disabled':''}><span>${done?I('check'):''}</span></button></div>${hintText}</div></div>`};
-  }).sort((a,b)=>a.time.localeCompare(b.time));
+    return {time:med.time,html:`<div class="tl-event ${done?'checked':''}"><time>${esc(med.time)}</time><div class="tl-body"><div class="dose"><button class="med-open" data-med="${key}">${pill(med.tone)}<span><strong>${esc(med.name)}</strong><small>${esc(doseText(med))}</small>${med.meal?'<small>'+esc(med.meal)+'</small>':''}${med.note?'<small>'+esc(med.note)+'</small>':''}</span></button><button class="tick ${done?'on':''}" data-tick="${key}" aria-label="${esc((done?'Снять отметку: ':'Отметить приём: ')+med.name)}" aria-pressed="${done}" ${d>now()?'disabled':''}><span>${done?I('check'):''}</span></button></div>${hintText}</div></div>`};
+  });
+  for (const [k,time] of dayRoutine()) {
+    events.push({time,html:`<div class="tl-event routine-event"><time>${time}</time><div>${I('clock')}${routineFields[k]}</div></div>`});
+  }
+  events.sort((a,b)=>a.time.localeCompare(b.time));
   if(today) {
     const index=events.findIndex(e=>e.time>=clock);
     events.splice(index<0?events.length:index,0,{html:`<div class="tl-now"><time>${clock}</time><b>Сейчас</b></div>`});
@@ -86,19 +95,29 @@ const labs=[
 function labChooser(id){
   const g=db.goals.find(x=>x.id===id && x.kind==='lab');
   if(!g)return;
-  modal('Выбрать лабораторию',`<h3>${esc(g.name)}</h3><p class="muted panel-pad">Выберите город и назначенные исследования на сайте лаборатории. Условия записи зависят от отделения.</p>
+  modal(g.visit?'Моя запись':'Выбрать лабораторию',`<h3>${esc(g.name)}</h3><p class="muted panel-pad">Выберите город и назначенные исследования на сайте лаборатории. Условия записи зависят от отделения.</p>
     ${labs.map(l=>`<a class="lab-choice" href="${l.url}" target="_blank" rel="noopener noreferrer">${box('lilac','lab')}<span><strong>${l.name}</strong><small>${l.label}</small></span>${I('right')}</a>`).join('')}
-    <form id="visitform" data-id="${esc(id)}" class="fields visit-form"><h3>Моя запись</h3><p class="muted">Если лаборатория подтвердила визит, сохраните его в дневнике.</p>
+    ${course(g.course)?.demo?'<button class="minor panel-pad" data-action="trial-visit">Демо · записаться в ИНВИТРО на сегодня, 09:00</button><small class="muted">Учебная запись только в дневнике.</small>':''}
+    <form id="visitform"  data-id="${esc(id)}" class="fields visit-form"><h3>Моя запись</h3><p class="muted">Если лаборатория подтвердила визит, сохраните его в дневнике.</p>
     <label>Лаборатория<select name="lab">${labs.map(l=>'<option '+(g.visit?.lab===l.name?'selected':'')+'>'+l.name+'</option>').join('')}</select></label>
-    <label>Дата и время визита<input type="datetime-local" name="when" required value="${esc(g.visit?.when||'')}"></label><button class="minor">Сохранить визит</button></form>
-    <button class="link" data-goal="${esc(id)}">Вернуться к вехе</button>`);
+    <label>Дата и время визита<input type="datetime-local" name="when" required value="${esc(g.visit?.when||'')}"></label><button class="minor">${g.visit?'Сохранить изменения':'Сохранить визит'}</button>
+    <p class="visit-warning" role="status"></p></form>
+    <button class="link" data-goal="${esc(id)}">Вернуться к контрольной точке</button>`);
+  const form=el('#visitform');
+  if (g.visit?.demo) form.dataset.trial='true';
+  const validate=()=>form.querySelector('.visit-warning').textContent=visitWarning(g,form.elements.when.value);
+  form.elements.when.addEventListener('input',validate);
+  validate();
 }
 function bookingButton(g) {
-  return g?.kind==='lab'&&!g.done?`<button class="btn book-lab" data-labs="${esc(g.id)}">${I('lab')}Выбрать лабораторию</button>`:'';
+  return g?.kind==='lab'&&!g.done?`<button class="btn book-lab" data-labs="${esc(g.id)}">${I('lab')}${g.visit?'Посмотреть запись':'Выбрать лабораторию'}</button>`:'';
 }
 
+function visitWarning(g,when) {
+  return when.slice(0,10)>g.date?'Визит позже срока '+fmt(g.date)+'. Проверьте дату записи.':'';
+}
 function visitLabel(g) {
   if(!g?.visit)return '';
   const [day,time]=g.visit.when.split('T');
-  return `<p class="visit-label">${I('calendar')} ${esc(g.visit.lab)} · ${fmt(day)}, ${esc(time)}</p>`;
+  return `<p class="visit-label">${I('calendar')} ${g.visit.demo?'Демо · ':''}${esc(g.visit.lab)} · ${fmt(day)}, ${esc(time)}</p><p class="visit-warning">${g.done?'':visitWarning(g,g.visit.when)}</p>`;
 }
