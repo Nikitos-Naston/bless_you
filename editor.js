@@ -46,6 +46,42 @@ function medFields(m={},n=1) {
     <button type="button" class="danger" data-action="remove-med">Удалить препарат</button>
   </fieldset>`;
 }
+
+function profileRoutine(){
+  return Object.fromEntries(Object.keys(routineFields).map(k=>[k,db.routine?.[k]||'']));
+}
+function routinePanel(){
+  const saved=profileRoutine();
+  if(!Object.values(saved).some(Boolean)){
+    return `<p class="note">В профиле пока нет распорядка. Укажите удобное время здесь или пропустите этот шаг. При сохранении курса заполненные поля появятся в профиле.</p>`;
+  }
+  return `<div class="hint-box">
+    <strong>Распорядок из профиля · ${esc(db.name)}</strong>
+    <small data-routine-status role="status">Время подставлено автоматически.</small>
+    <button class="link" type="button" data-load-routine>${I('clock')} Подставить из профиля</button>
+    </div><small>Изменения распорядка при сохранении обновят профиль и подсказки для всех его курсов. Время приёма препаратов останется прежним.</small>`;
+}
+function syncRoutinePanel(form,routine){
+  const saved=profileRoutine();
+  const status=form.querySelector('[data-routine-status]');
+  if(status){
+    const changed=Object.keys(saved).some(k=>routine[k]!==saved[k]);
+    const message=changed?'Вы изменили распорядок. Можно вернуть время из профиля.':'Время подставлено из профиля.';
+    if(status.textContent!==message)status.textContent=message;
+  }
+  const summary=form.querySelector('[data-routine-summary]');
+  if(summary){
+    const entries=Object.entries(routine).filter(([,time])=>time).sort((a,b)=>a[1].localeCompare(b[1]));
+    summary.hidden=!entries.length;
+    summary.textContent=entries.map(([key,time])=>routineFields[key]+' '+time).join(' · ');
+  }
+}
+function restoreRoutine(form){
+  for(const [key,value] of Object.entries(profileRoutine()))form.elements[key].value=value;
+  syncFields();
+  form.querySelector('[data-routine-status]').textContent='Готово. Распорядок загружен из профиля.';
+}
+
 function showCourseForm(cid,example=null,attachment=null) {
   const c=cid?course(cid):example;
   const title=cid?'Изменить курс':example?'Проверить поля курса':'Добавить курс';
@@ -53,7 +89,7 @@ function showCourseForm(cid,example=null,attachment=null) {
     ${example?`<p class="note">Учебный пример. Проверьте препарат, дозу и время перед сохранением.</p>
       <details class="review-source"><summary>Сверить с образцом</summary>${samplePaper()}</details>`:''}
     <label>Название курса<input name="name" maxlength="80" required placeholder="Например, курс на месяц" value="${esc(c?.name)}"></label>
-    <details class="review-source"><summary>Мой распорядок дня</summary>${routineInputs()}</details>
+    <div>${routinePanel()}<details class="review-source"><summary>Мой распорядок дня</summary><p class="note" data-routine-summary></p>${routineInputs()}</details></div>
     <div class="fields" id="medfields">${(c?.meds||[{}]).map((m,i)=>medFields({...m,length:m.length||c?.length},i+1)).join('')}</div>
     <button type="button" class="minor" data-action="add-med">${I('plus')}Добавить препарат</button>
     ${example?'<label><span class="flex gap"><input name="sampleGoal" type="checkbox" checked>Добавить учебную контрольную точку через 14 дней · ферритин и ОАК</span></label>':''}
@@ -63,7 +99,9 @@ function showCourseForm(cid,example=null,attachment=null) {
     <p class="field-error" role="alert"></p>
     <button class="btn">${cid?'Сохранить изменения':example?'Подтвердить и создать курс':'Создать курс'}</button>
   </form>`);
-  el('#courseform').sourceFile=attachment;
+  const courseForm=el('#courseform');
+  courseForm.sourceFile=attachment;
+  courseForm.querySelector('[data-load-routine]')?.addEventListener('click',()=>restoreRoutine(courseForm));
   syncFields();
 }
 
@@ -95,6 +133,7 @@ function syncFields() {
   const form=el('#courseform');
   if (!form) return;
   const meds=[], routine=readRoutine(form);
+  syncRoutinePanel(form,routine);
   const fields=form.querySelectorAll('fieldset');
   fields.forEach((f,i)=>{
     const m=readMed(f);
